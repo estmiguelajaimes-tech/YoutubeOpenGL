@@ -139,6 +139,16 @@
   <ItemGroup>
     <ClCompile Include="glad.c" />
     <ClCompile Include="Main.cpp" />
+    <ClCompile Include="origin.cpp" />
+    <ClCompile Include="shaderClass.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="Origin.h" />
+    <ClInclude Include="ShaderClass.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="fragment.fs" />
+    <None Include="vertex.vs" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
