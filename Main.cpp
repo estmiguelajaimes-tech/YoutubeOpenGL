@@ -1,8 +1,18 @@
 // LIBRERIAS
 
-
+/* 
+  Librerías y dependencias:
+  - Dear ImGui: interfaz gráfica immediate-mode.
+  - imgui_impl_glfw / imgui_impl_opengl3: bindings para GLFW y OpenGL.
+  - glad: cargador de funciones OpenGL moderno.
+  - GLFW: creación de ventana y manejo de entrada (mouse/teclado).
+  - STL: utilidades C++ (iostream, vector, string, cmath).
+*/
+#include "imgui.h"
+#include "imgui_impl_glfw.h"
+#include "imgui_impl_opengl3.h"
 // GLAD permite usar funciones modernas de OpenGL
-#include <glad/glad.h>|
+#include <glad/glad.h>
 
 // GLFW se usa para crear la ventana y manejar mouse/teclado
 #include <GLFW/glfw3.h>
@@ -10,11 +20,17 @@
 #include <iostream>
 #include <vector>
 #include <cmath>
+#include <string>
 
-// TAMAÑO DE LA VENTANA
-
-const int WIDTH = 1000;
-const int HEIGHT = 700;
+/* 
+  Variables globales:
+  - Dimensiones de ventana.
+  - Objetos OpenGL (VAO, VBO, shaderProgram).
+  - Estado de la aplicación (modo dibujo, color actual, radio, arrastre, etc.).
+  Mantener simples y accesibles desde callbacks.
+*/
+const int WIDTH = 1400;
+const int HEIGHT = 900;
 
 // SHADERS
 
@@ -41,185 +57,150 @@ uniform vec3 uColor;
 
 void main()
 {
-    FragColor = vec4(uColor, 1.0);
+    FragColor = vec4(uColor, 1.0);              
 }
 )";
 
-// VARIABLES 
-// Vector donde se guardan todos los puntos
-std::vector<float> vertices;
-// Objetos de OpenGL
+/* 
+  Estructuras y enums:
+  - ShapeType: tipo de forma (línea o círculo).
+  - Shape: representa una forma con sus propiedades (coordenadas, radio, color, relleno).
+  Se almacena en el vector `shapes`.
+*/
+enum ShapeType { SHAPE_LINE = 0, SHAPE_CIRCLE = 1 };
+
+struct Shape
+{
+    ShapeType type;
+    int x0, y0, x1, y1; // line endpoints or circle center (x0,y0) ; x1,y1 unused for circle
+    int radius;
+    float cr, cg, cb;
+    bool fill;
+    std::string name;
+};
+
+std::vector<Shape> shapes;
+int selectedShape = -1;
+
+/* 
+  Variables globales (OpenGL y estado de la aplicación):
+  - VAO/VBO: objetos de buffer para dibujar puntos.
+  - shaderProgram: programa GLSL.
+  - Variables de estado para dibujar (modo, colorActual[], radio, arrastre).
+*/
 GLuint VAO, VBO;
-// Programa shader
 GLuint shaderProgram;
 
-// Variable para controlar los 2 clicks de la linea
+// Estados de dibujo
 bool esperandoSegundoPunto = false;
-// Punto inicial de la linea
 int xInicio = 0;
 int yInicio = 0;
-// Modos de dibujo
 bool modoLinea = true;
 bool modoCirculo = false;
-// Activar o desactivar relleno
 bool rellenarCirculo = false;
-// Color actual del dibujo
-float colorR = 1.0f;
-float colorG = 1.0f;
-float colorB = 1.0f;
-// Radio inicial del circulo
+float colorActual[3] = { 1.0f, 1.0f, 1.0f };
 int radioCirculo = 50;
 
-// BOTONES 
-// Esta estructura representa un boton
-struct Boton
-{
-    // Posicion y tamaño
-    int x;
-    int y;
-    int w;
-    int h;
-    // Tipo de boton
-    int tipo;
-    // Color visual del boton
-    float r;
-    float g;
-    float b;
-};
-// Vector donde se almacenan los botones
-std::vector<Boton> botones;
+// Dragging
+bool dragging = false;
+int dragIndex = -1;
+int dragLastX = 0;
+int dragLastY = 0;
 
-// CONVERSIONES
-
-// OpenGL usa coordenadas entre -1 y 1
-// Esta funcion convierte X de pixeles a OpenGL
+/* 
+  Conversión de coordenadas:
+  - convertirX/convertirY convierten coordenadas en píxeles de la ventana
+    a coordenadas normalizadas OpenGL [-1,1] en X e invertir Y para OpenGL.
+  - Estas funciones se usan al construir los vértices que subimos al VBO.
+*/
 float convertirX(int x)
 {
     return (2.0f * x) / WIDTH - 1.0f;
 }
-// Convierte Y de pixeles a OpenGL
 float convertirY(int y)
 {
     return 1.0f - (2.0f * y) / HEIGHT;
 }
 
-// AGREGAR PUNTO
+/* 
+  RASTERIZADORES (Bresenham):
+  - Implementación de Bresenham para líneas y para círculos.
+  - Las funciones escriben puntos en un vector temporal `dest` como pares (x,y)
+    ya convertidos a coordenadas OpenGL mediante `agregarPuntoA`.
+  - La versión de círculo soporta relleno escribiendo líneas horizontales.
+*/
 
-void agregarPunto(int x, int y)
+/* Agrega un punto convertido al vector destino. */
+inline void agregarPuntoA(std::vector<float>& dest, int x, int y)
 {
-    vertices.push_back(convertirX(x));
-    vertices.push_back(convertirY(y));
+    dest.push_back(convertirX(x));
+    dest.push_back(convertirY(y));
 }
 
-// BUFFER
-
-void actualizarBuffer()
+/* Bresenham para líneas: itera los puntos entre (x0,y0) y (x1,y1). */
+void rasterLineaBresenhamA(std::vector<float>& dest, int x0, int y0, int x1, int y1)
 {
-    glBindBuffer(GL_ARRAY_BUFFER, VBO);
-
-    glBufferData(
-        GL_ARRAY_BUFFER,
-        vertices.size() * sizeof(float),
-        vertices.data(),
-        GL_DYNAMIC_DRAW
-    );
-}
-
-// LINEA BRESENHAM
-
-void lineaBresenham(int x0, int y0, int x1, int y1)
-{
-    // Diferencias entre puntos
     int dx = abs(x1 - x0);
     int dy = abs(y1 - y0);
-    // Direccion del movimiento
     int sx = (x0 < x1) ? 1 : -1;
     int sy = (y0 < y1) ? 1 : -1;
-    // Error acumulado
     int err = dx - dy;
 
     while (true)
     {
-        // Dibujar punto
-        agregarPunto(x0, y0);
-        // Si llegamos al final, terminamos
-        if (x0 == x1 && y0 == y1)
-            break;
-
+        // Añadir el punto actual
+        agregarPuntoA(dest, x0, y0);
+        if (x0 == x1 && y0 == y1) break;
         int e2 = 2 * err;
-        // Movimiento en X
-        if (e2 > -dy)
-        {
-            err -= dy;
-            x0 += sx;
-        }
-        // Movimiento en Y
-        if (e2 < dx)
-        {
-            err += dx;
-            y0 += sy;
-        }
+        if (e2 > -dy) { err -= dy; x0 += sx; }
+        if (e2 < dx) { err += dx; y0 += sy; }
     }
 }
 
-// CIRCULO
-// Dibuja una linea horizontal
-// Se usa para rellenar el circulo
-void lineaHorizontal(int x1, int x2, int y)
+/* Dibuja una línea horizontal llenando puntos (para rellenar círculos). */
+void lineaHorizontalA(std::vector<float>& dest, int x1, int x2, int y)
 {
     for (int x = x1; x <= x2; x++)
-    {
-        agregarPunto(x, y);
-    }
+        agregarPuntoA(dest, x, y);
 }
-// Dibuja los 8 octantes del circulo
-void dibujarOctantes(int xc, int yc, int x, int y)
-{
-    // Si el circulo debe rellenarse
-    if (rellenarCirculo)
-    {
-        lineaHorizontal(xc - x, xc + x, yc + y);
-        lineaHorizontal(xc - x, xc + x, yc - y);
 
-        lineaHorizontal(xc - y, xc + y, yc + x);
-        lineaHorizontal(xc - y, xc + y, yc - x);
+/* Añade los 8 octantes del círculo; si `fill` está activo,
+   genera líneas horizontales para rellenar. */
+void dibujarOctantesA(std::vector<float>& dest, int xc, int yc, int x, int y, bool fill)
+{
+    if (fill)
+    {
+        lineaHorizontalA(dest, xc - x, xc + x, yc + y);
+        lineaHorizontalA(dest, xc - x, xc + x, yc - y);
+        lineaHorizontalA(dest, xc - y, xc + y, yc + x);
+        lineaHorizontalA(dest, xc - y, xc + y, yc - x);
     }
     else
     {
-        // Solo contorno
-        agregarPunto(xc + x, yc + y);
-        agregarPunto(xc - x, yc + y);
-
-        agregarPunto(xc + x, yc - y);
-        agregarPunto(xc - x, yc - y);
-
-        agregarPunto(xc + y, yc + x);
-        agregarPunto(xc - y, yc + x);
-
-        agregarPunto(xc + y, yc - x);
-        agregarPunto(xc - y, yc - x);
+        agregarPuntoA(dest, xc + x, yc + y);
+        agregarPuntoA(dest, xc - x, yc + y);
+        agregarPuntoA(dest, xc + x, yc - y);
+        agregarPuntoA(dest, xc - x, yc - y);
+        agregarPuntoA(dest, xc + y, yc + x);
+        agregarPuntoA(dest, xc - y, yc + x);
+        agregarPuntoA(dest, xc + y, yc - x);
+        agregarPuntoA(dest, xc - y, yc - x);
     }
 }
-// ALGORITMO DE BRESENHAM PARA CIRCULOS
-void circuloBresenham(int xc, int yc, int r)
+
+/* Bresenham para círculos. `r` radio, `fill` indica si rellenar. */
+void rasterCirculoBresenhamA(std::vector<float>& dest, int xc, int yc, int r, bool fill)
 {
-    // Coordenadas iniciales
     int x = 0;
     int y = r;
-    // Variable de decision
     int d = 3 - 2 * r;
-
     while (y >= x)
     {
-        // Dibujar octantes
-        dibujarOctantes(xc, yc, x, y);
-
+        dibujarOctantesA(dest, xc, yc, x, y, fill);
         x++;
-        // Actualizar decision
         if (d > 0)
         {
             y--;
-
             d = d + 4 * (x - y) + 10;
         }
         else
@@ -229,409 +210,406 @@ void circuloBresenham(int xc, int yc, int r)
     }
 }
 
-// BOTONES
-
-void crearBotones()
+/* 
+  Dibuja una Shape subiendo sus vértices al VBO y realizando glDrawArrays de puntos.
+  - Se genera un vector temporal `tmp` con puntos convertidos a coordenadas OpenGL.
+  - Se sube al buffer y se dibuja con el color de la shape.
+*/
+void drawShapeWithVBO(const Shape& s, GLint colorLoc)
 {
-    // modos
-    botones.push_back({20,20,120,40,0,1,0,0}); // linea
-    botones.push_back({20,80,120,40,1,0,1,0}); // circulo
-    botones.push_back({20,140,120,40,2,0,0,1}); // relleno
+    std::vector<float> tmp;
+    if (s.type == SHAPE_LINE)
+        rasterLineaBresenhamA(tmp, s.x0, s.y0, s.x1, s.y1);
+    else
+        rasterCirculoBresenhamA(tmp, s.x0, s.y0, s.radius, s.fill);
 
-    // colores
-    botones.push_back({20,230,40,40,3,1,0,0}); // rojo
-    botones.push_back({70,230,40,40,4,0,1,0}); // verde
-    botones.push_back({120,230,40,40,5,0,0,1}); // azul
+    if (tmp.empty()) return;
 
-    // borrar
-    botones.push_back({20,320,120,40,6,1,1,1});
+    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    glBufferData(GL_ARRAY_BUFFER, tmp.size() * sizeof(float), tmp.data(), GL_DYNAMIC_DRAW);
 
-    // tamaño
-    botones.push_back({20,400,50,40,7,1,1,0}); // +
-    botones.push_back({90,400,50,40,8,1,0,1}); // -
+    // Enviar color y dibujar
+    glUniform3f(colorLoc, s.cr, s.cg, s.cb);
+    glDrawArrays(GL_POINTS, 0, (GLsizei)(tmp.size() / 2));
 }
 
-bool clickBoton(double mx, double my, Boton b)
+/* 
+  Funciones para agregar shapes al vector principal.
+  - addCircleShape / addLineShape encapsulan creación de Shape.
+*/
+void addCircleShape(int xc, int yc, int r, float cr_, float cg_, float cb_, bool fill)
 {
-    return (
-        mx >= b.x &&
-        mx <= b.x + b.w &&
-        my >= b.y &&
-        my <= b.y + b.h
-    );
+    Shape s;
+    s.type = SHAPE_CIRCLE;
+    s.x0 = xc; s.y0 = yc;
+    s.radius = r;
+    s.cr = cr_; s.cg = cg_; s.cb = cb_;
+    s.fill = fill;
+    s.name = "Círculo";
+    shapes.push_back(s);
 }
-// PROCESAR BOTONES
-void procesarBoton(int tipo)
+
+void addLineShape(int x0, int y0, int x1, int y1, float cr_, float cg_, float cb_)
 {
-    switch(tipo)
+    Shape s;
+    s.type = SHAPE_LINE;
+    s.x0 = x0; s.y0 = y0;
+    s.x1 = x1; s.y1 = y1;
+    s.radius = 0;
+    s.cr = cr_; s.cg = cg_; s.cb = cb_;
+    s.fill = false;
+    s.name = "Línea";
+    shapes.push_back(s);
+}
+
+/* 
+  Detección de si un punto de pantalla está sobre una shape:
+  - Para círculos: distancia al centro.
+  - Para líneas: distancia punto-segmento con umbral (thresh).
+  Usado para selección/arrastre.
+*/
+bool pointInShape(int px, int py, const Shape& s)
+{
+    if (s.type == SHAPE_CIRCLE)
     {
-        // Modo linea
-        case 0:
-            modoLinea = true;
-            modoCirculo = false;
-            std::cout << "Modo linea\n";
-            break;
-            // Modo circulo
-        case 1:
-            modoLinea = false;
-            modoCirculo = true;
-            std::cout << "Modo circulo\n";
-            break;
-            // Activar relleno
-        case 2:
-            rellenarCirculo = !rellenarCirculo;
-            std::cout << "Relleno: " << rellenarCirculo << "\n";
-            break;
-            // Color rojo
-        case 3:
-            colorR = 1;
-            colorG = 0;
-            colorB = 0;
-            break;
-            // Color verde
-        case 4:
-            colorR = 0;
-            colorG = 1;
-            colorB = 0;
-            break;
-            // Color azul
-        case 5:
-            colorR = 0;
-            colorG = 0;
-            colorB = 1;
-            break;
-            // Borrar pantalla
-        case 6:
-            vertices.clear();
-            actualizarBuffer();
-            std::cout << "Pantalla borrada\n";
-            break;
-            // Aumentar tamaño
-        case 7:
-            radioCirculo += 5;
-            std::cout << "Radio: " << radioCirculo << "\n";
-            break;
-            // Disminuir tamaño
-        case 8:
-            if(radioCirculo > 5)
-                radioCirculo -= 5;
-
-            std::cout << "Radio: " << radioCirculo << "\n";
-            break;
+        int dx = px - s.x0;
+        int dy = py - s.y0;
+        return dx*dx + dy*dy <= s.radius * s.radius;
+    }
+    else // línea: distancia punto-segmento
+    {
+        float x0 = (float)s.x0, y0 = (float)s.y0, x1 = (float)s.x1, y1 = (float)s.y1;
+        float px_f = (float)px, py_f = (float)py;
+        float dx = x1 - x0, dy = y1 - y0;
+        float len2 = dx*dx + dy*dy;
+        float t = (len2 > 0.0f) ? ((px_f - x0) * dx + (py_f - y0) * dy) / len2 : -1.0f;
+        float closestX, closestY;
+        if (t < 0.0f) { closestX = x0; closestY = y0; }
+        else if (t > 1.0f) { closestX = x1; closestY = y1; }
+        else { closestX = x0 + t * dx; closestY = y0 + t * dy; }
+        float ddx = px_f - closestX, ddy = py_f - closestY;
+        float dist2 = ddx*ddx + ddy*ddy;
+        const float thresh = 6.0f; // píxeles de tolerancia para seleccionar línea
+        return dist2 <= (thresh * thresh);
     }
 }
 
-// RECTANGULO
-// Esta funcion dibuja los botones
-void dibujarRectangulo(
-    int x,
-    int y,
-    int w,
-    int h,
-    float r,
-    float g,
-    float b)
+/* 
+  Callbacks de mouse corregidos y priorizando ImGui:
+  - Primero se reenvía el evento a ImGui para que procese widgets.
+  - Si ImGui desea capturar el mouse (io.WantCaptureMouse) devolvemos sin tocar la escena.
+  - Si ImGui no lo captura, procesamos la lógica de la aplicación (crear shapes, seleccionar, arrastrar).
+*/
+
+/* mouse_button_callback:
+   - Llamada cuando se presiona/levanta un botón del ratón.
+   - Se entrega primero a ImGui_ImplGlfw_MouseButtonCallback(...) para que ImGui actualice su estado interno.
+   - Luego, si ImGui no captura el mouse, la aplicación procesa creación/selección/arrastre de shapes.
+*/
+void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
 {
-    // Coordenadas del rectangulo
-    float rect[] =
-    {
-        convertirX(x), convertirY(y),
-        convertirX(x+w), convertirY(y),
-        convertirX(x+w), convertirY(y+h),
+    // Forward del evento a ImGui primero para que pueda consumirlo.
+    ImGui_ImplGlfw_MouseButtonCallback(window, button, action, mods);
 
-        convertirX(x), convertirY(y),
-        convertirX(x+w), convertirY(y+h),
-        convertirX(x), convertirY(y+h)
-    };
-
-    GLuint tempVAO, tempVBO;
-    // Crear buffers temporales
-    glGenVertexArrays(1, &tempVAO);
-    glGenBuffers(1, &tempVBO);
-
-    glBindVertexArray(tempVAO);
-
-    glBindBuffer(GL_ARRAY_BUFFER, tempVBO);
-
-    glBufferData(
-        GL_ARRAY_BUFFER,
-        sizeof(rect),
-        rect,
-        GL_STATIC_DRAW
-    );
-
-    glVertexAttribPointer(
-        0,
-        2,
-        GL_FLOAT,
-        GL_FALSE,
-        2 * sizeof(float),
-        (void*)0
-    );
-
-    glEnableVertexAttribArray(0);
-    // Obtener variable color del shader
-    GLint colorLoc =
-        glGetUniformLocation(shaderProgram, "uColor");
-    // Enviar color
-    glUniform3f(colorLoc, r, g, b);
-    // Dibujar rectangulo
-    glDrawArrays(GL_TRIANGLES, 0, 6);
-    // Liberar memoria
-    glDeleteVertexArrays(1, &tempVAO);
-    glDeleteBuffers(1, &tempVBO);
-}
-
-// MOUSE
-// Esta funcion se ejecuta cuando se hace click
-void mouse_button_callback(
-    GLFWwindow* window,
-    int button,
-    int action,
-    int mods)
-{
-    if(action != GLFW_PRESS)
+    ImGuiIO& io = ImGui::GetIO();
+    // Si ImGui quiere capturar el ratón, no procesamos la acción en la escena.
+    if (io.WantCaptureMouse)
         return;
 
+    // Obtener posición actual del cursor
     double xpos, ypos;
-    // Obtener posicion del mouse
     glfwGetCursorPos(window, &xpos, &ypos);
 
-    // botones
-    for(auto& b : botones)
+    if (action == GLFW_PRESS)
     {
-        if(clickBoton(xpos, ypos, b))
+        // Creación de círculo con click izquierdo (si está activo el modo círculo)
+        if (button == GLFW_MOUSE_BUTTON_LEFT && modoCirculo)
         {
-            procesarBoton(b.tipo);
+            addCircleShape((int)xpos, (int)ypos, radioCirculo,
+                           colorActual[0], colorActual[1], colorActual[2],
+                           rellenarCirculo);
             return;
         }
-    }
 
-    // circulo
-    if(button == GLFW_MOUSE_BUTTON_LEFT && modoCirculo)
-    {
-        circuloBresenham(
-            (int)xpos,
-            (int)ypos,
-            radioCirculo
-        );
-
-        actualizarBuffer();
-    }
-
-    // Dibujar linea con click derecho
-    if(button == GLFW_MOUSE_BUTTON_RIGHT && modoLinea)
-    {
-        // Guardar primer punto
-        if(!esperandoSegundoPunto)
+        // Intentar seleccionar / iniciar drag (top-most first)
+        for (int i = (int)shapes.size() - 1; i >= 0; --i)
         {
-            xInicio = (int)xpos;
-            yInicio = (int)ypos;
-
-            esperandoSegundoPunto = true;
-
-            std::cout << "Primer punto\n";
+            if (pointInShape((int)xpos, (int)ypos, shapes[i]))
+            {
+                dragging = true;
+                dragIndex = i;
+                dragLastX = (int)xpos;
+                dragLastY = (int)ypos;
+                selectedShape = i;
+                return;
+            }
         }
-        else
+
+        // Si no se inició drag y es clic derecho en modo línea, flujo de dos clicks
+        if (button == GLFW_MOUSE_BUTTON_RIGHT && modoLinea)
         {
-            // Dibujar linea al segundo click
-            lineaBresenham(
-                xInicio,
-                yInicio,
-                (int)xpos,
-                (int)ypos
-            );
-
-            esperandoSegundoPunto = false;
-
-            actualizarBuffer();
-
-            std::cout << "Linea dibujada\n";
+            if (!esperandoSegundoPunto)
+            {
+                xInicio = (int)xpos;
+                yInicio = (int)ypos;
+                esperandoSegundoPunto = true;
+            }
+            else
+            {
+                addLineShape(xInicio, yInicio, (int)xpos, (int)ypos,
+                             colorActual[0], colorActual[1], colorActual[2]);
+                esperandoSegundoPunto = false;
+            }
+        }
+    }
+    else if (action == GLFW_RELEASE)
+    {
+        // Finalizar drag si corresponde
+        if (dragging && dragIndex >= 0)
+        {
+            dragging = false;
+            dragIndex = -1;
         }
     }
 }
 
-// MAIN
+/* cursor_position_callback:
+   - Forward a ImGui para que maneje interacciones que implican movimiento (ej. color picker arrastrable).
+   - Si ImGui captura el mouse, NO mover la escena.
+   - Si se está arrastrando una shape en la escena, actualizar sus coordenadas.
+*/
+void cursor_position_callback(GLFWwindow* window, double xpos, double ypos)
+{
+    // Forward del evento de movimiento a ImGui primero.
+    ImGui_ImplGlfw_CursorPosCallback(window, xpos, ypos);
 
+    ImGuiIO& io = ImGui::GetIO();
+    // Si ImGui quiere capturar el ratón (ej. al mover sliders, color picker, arrastrar ventana),
+    // no procesamos movimiento para la escena.
+    if (io.WantCaptureMouse)
+        return;
+
+    // Solo procesar si estamos en estado de arrastre en la escena
+    if (!dragging || dragIndex < 0)
+        return;
+
+    int mx = (int)xpos;
+    int my = (int)ypos;
+    int dx = mx - dragLastX;
+    int dy = my - dragLastY;
+    if (dx == 0 && dy == 0) return;
+
+    Shape& s = shapes[dragIndex];
+    s.x0 += dx; s.y0 += dy;
+    if (s.type == SHAPE_LINE)
+    {
+        s.x1 += dx; s.y1 += dy;
+    }
+
+    dragLastX = mx;
+    dragLastY = my;
+}
+
+/* 
+  Inicialización principal:
+  - GLFW: crear ventana y contexto OpenGL.
+  - GLAD: cargar funciones OpenGL (IMPORTANTE: debe llamarse después de glfwMakeContextCurrent).
+  - ImGui: crear contexto, inicializar bindings (GLFW + OpenGL3) y aplicar estilo oscuro/modernizado.
+  - Shaders: compilación y linkado de vertex/fragment shaders.
+  - VAO/VBO: crear y configurar atributos para dibujar puntos que representan las formas rasterizadas.
+*/
 int main()
 {
-    // Inicializar GLFW
-    glfwInit();
-    // Configurar OpenGL 3.3
+    if (!glfwInit()) return -1;
+
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 
-    glfwWindowHint(
-        GLFW_OPENGL_PROFILE,
-        GLFW_OPENGL_CORE_PROFILE
-    );
-    // Crear ventana
-    GLFWwindow* window = glfwCreateWindow(
-        WIDTH,
-        HEIGHT,
-        "Paint Bresenham",
-        NULL,
-        NULL
-    );
-    // Verificar errores
-    if(window == NULL)
-    {
-        std::cout << "Error ventana\n";
+    GLFWwindow* window = glfwCreateWindow(WIDTH, HEIGHT, "Paint Bresenham", NULL, NULL);
+    if (!window) { glfwTerminate(); return -1; }
 
-        glfwTerminate();
-
-        return -1;
-    }
-    // Activar contexto OpenGL
     glfwMakeContextCurrent(window);
-    // Inicializar GLAD
-    if(!gladLoadGLLoader(
-        (GLADloadproc)glfwGetProcAddress))
+
+    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
     {
         std::cout << "Error GLAD\n";
-
         return -1;
     }
-    // Activar callback del mouse
-    glfwSetMouseButtonCallback(
-        window,
-        mouse_button_callback
-    );
-    // Crear botones
-    crearBotones();
 
-    // SHADERS
+    /* Inicialización de ImGui:
+       - Crear contexto ImGui y configurar estilo moderno y oscuro.
+       - Inicializar bindings para GLFW y OpenGL3.
+    */
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
 
-    GLuint vertexShader =
-        glCreateShader(GL_VERTEX_SHADER);
+    // Estilo 
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.WindowRounding = 12.0f;
+    style.FrameRounding = 8.0f;
+    style.GrabRounding = 8.0f;
+    style.ScrollbarRounding = 8.0f;
+    style.ChildRounding = 8.0f;
+    ImGui::StyleColorsDark();
 
-    glShaderSource(
-        vertexShader,
-        1,
-        &vertexShaderSource,
-        NULL
-    );
+    ImGuiIO& io = ImGui::GetIO(); (void)io;
+    ImGui_ImplGlfw_InitForOpenGL(window, true);
+    ImGui_ImplOpenGL3_Init("#version 330");
 
+    // Callbacks
+    glfwSetMouseButtonCallback(window, mouse_button_callback);
+    glfwSetCursorPosCallback(window, cursor_position_callback);
+
+    /* Creación de shaders:
+       - Compilar vertex y fragment, linkar en shaderProgram.
+       - No hay manejo extenso de errores aquí (se asume que compilan correctamente).
+    */
+    GLuint vertexShader = glCreateShader(GL_VERTEX_SHADER);
+    glShaderSource(vertexShader, 1, &vertexShaderSource, NULL);
     glCompileShader(vertexShader);
-
-    GLuint fragmentShader =
-        glCreateShader(GL_FRAGMENT_SHADER);
-
-    glShaderSource(
-        fragmentShader,
-        1,
-        &fragmentShaderSource,
-        NULL
-    );
-
+    GLuint fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+    glShaderSource(fragmentShader, 1, &fragmentShaderSource, NULL);
     glCompileShader(fragmentShader);
-    // Crear programa shader
     shaderProgram = glCreateProgram();
-
     glAttachShader(shaderProgram, vertexShader);
     glAttachShader(shaderProgram, fragmentShader);
-
     glLinkProgram(shaderProgram);
-    // Eliminar shaders temporales
-
     glDeleteShader(vertexShader);
     glDeleteShader(fragmentShader);
 
-    // VAO VBO
-
+    /* Configuración VAO y VBO:
+       - Se crea un VAO y un VBO vacío. Cada shape sube sus vértices temporalmente antes de dibujar.
+       - El atributo 0 contiene vec2 posición (x,y) en coordenadas normalizadas.
+    */
     glGenVertexArrays(1, &VAO);
-
     glGenBuffers(1, &VBO);
-
     glBindVertexArray(VAO);
-
     glBindBuffer(GL_ARRAY_BUFFER, VBO);
-
-    glBufferData(
-        GL_ARRAY_BUFFER,
-        0,
-        nullptr,
-        GL_DYNAMIC_DRAW
-    );
-
-    glVertexAttribPointer(
-        0,
-        2,
-        GL_FLOAT,
-        GL_FALSE,
-        2 * sizeof(float),
-        (void*)0
-    );
-
+    glBufferData(GL_ARRAY_BUFFER, 0, nullptr, GL_DYNAMIC_DRAW);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
     glEnableVertexAttribArray(0);
-
     glPointSize(3.0f);
 
-    // INFO
-
-    std::cout << "\n===== BOTONES =====\n";
-    std::cout << "BOTON ROJO     -> LINEA\n";
-    std::cout << "BOTON VERDE    -> CIRCULO\n";
-    std::cout << "BOTON AZUL     -> RELLENO\n";
-    std::cout << "CUADROS RGB    -> CAMBIAR COLOR\n";
-    std::cout << "BOTON BLANCO   -> BORRAR\n";
-    std::cout << "AMARILLO       -> RADIO +\n";
-    std::cout << "MAGENTA        -> RADIO -\n";
-
-    // LOOP
-
-    while(!glfwWindowShouldClose(window))
+    /* Bucle principal (render loop):
+       - Nuevo frame ImGui.
+       - Construcción de la interfaz (Panel de Herramientas y Shapes Editor).
+       - Render de la escena OpenGL (limpiar pantalla y dibujar shapes con drawShapeWithVBO).
+       - Render ImGui sobre la escena.
+       - Swap buffers y poll events.
+    */
+    while (!glfwWindowShouldClose(window))
     {
-        glClearColor(
-            0.1f,
-            0.1f,
-            0.1f,
-            1.0f
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplGlfw_NewFrame();
+        ImGui::NewFrame();
+
+        // PANEL LATERAL: Panel de Herramientas
+        ImGui::SetNextWindowPos(ImVec2(10, 10), ImGuiCond_FirstUseEver);
+        ImGui::SetNextWindowSize(ImVec2(700, 800), ImGuiCond_FirstUseEver);
+        ImGui::Begin("Panel de Herramientas", nullptr, ImGuiWindowFlags_NoCollapse);
+
+        // Herramienta (botones ImGui)
+        ImGui::Text("Herramienta activa");
+        if (ImGui::Button("Línea", ImVec2(140, 40))) { modoLinea = true; modoCirculo = false; }
+        ImGui::SameLine();
+        if (ImGui::Button("Círculo", ImVec2(140, 40))) { modoLinea = false; modoCirculo = true; }
+
+        ImGui::Separator();
+
+        // Color picker 
+        ImGui::Text("Paleta de color");
+        ImGui::ColorPicker3("##picker", colorActual,
+            ImGuiColorEditFlags_DisplayRGB |
+            ImGuiColorEditFlags_DisplayHex |
+            ImGuiColorEditFlags_PickerHueWheel
         );
 
-        glClear(GL_COLOR_BUFFER_BIT);
+        // Vista previa del color seleccionado
+        ImGui::Separator();
+        ImGui::Text("Vista previa");
+        ImGui::ColorButton("##preview", ImVec4(colorActual[0], colorActual[1], colorActual[2], 1.0f),
+                           ImGuiColorEditFlags_NoTooltip, ImVec2(150, 40));
 
-        glUseProgram(shaderProgram);
+        ImGui::Separator();
 
-        // botones
-        for(auto& b : botones)
+        // Relleno y radio
+        ImGui::Checkbox("Rellenar círculo", &rellenarCirculo);
+        ImGui::SliderInt("Radio del círculo", &radioCirculo, 5, 300);
+
+        ImGui::Separator();
+
+        // Acciones
+        if (ImGui::Button("Borrar Todo", ImVec2(200, 40)))
         {
-            dibujarRectangulo(
-                b.x,
-                b.y,
-                b.w,
-                b.h,
-                b.r,
-                b.g,
-                b.b
-            );
+            shapes.clear();
+            selectedShape = -1;
         }
 
-        // figuras
-        GLint colorLoc =
-            glGetUniformLocation(shaderProgram, "uColor");
+        ImGui::Separator();
 
-        glUniform3f(
-            colorLoc,
-            colorR,
-            colorG,
-            colorB
-        );
+        // Estadísticas e información
+        ImGui::Text("Formas creadas: %d", (int)shapes.size());
+        ImGui::Text("Herramienta activa: %s", modoLinea ? "Línea" : "Círculo");
 
+        ImGui::End();
+
+        // Shapes Editor (mantener editor)
+        ImGui::Begin("Shapes Editor");
+        for (int i = 0; i < (int)shapes.size(); i++)
+        {
+            std::string label = shapes[i].name + " " + std::to_string(i);
+            if (ImGui::Selectable(label.c_str(), selectedShape == i)) selectedShape = i;
+        }
+        if (selectedShape >= 0 && selectedShape < (int)shapes.size())
+        {
+            Shape &s = shapes[selectedShape];
+            ImGui::Separator();
+            ImGui::Text("Editar forma seleccionada:");
+            ImGui::ColorEdit3("Color", &s.cr);
+            if (s.type == SHAPE_CIRCLE)
+            {
+                ImGui::SliderInt("Radio", &s.radius, 1, 500);
+                ImGui::Checkbox("Relleno", &s.fill);
+            }
+            else
+            {
+                ImGui::InputInt2("P0 (x,y)", &s.x0);
+                ImGui::InputInt2("P1 (x,y)", &s.x1);
+            }
+            if (ImGui::Button("Eliminar seleccionada")) { shapes.erase(shapes.begin() + selectedShape); selectedShape = -1; }
+            ImGui::SameLine();
+            if (ImGui::Button("Traer al frente") && selectedShape >= 0 && selectedShape < (int)shapes.size()-1) { std::swap(shapes[selectedShape], shapes[selectedShape+1]); selectedShape++; }
+            ImGui::SameLine();
+            if (ImGui::Button("Enviar atrás") && selectedShape > 0) { std::swap(shapes[selectedShape], shapes[selectedShape-1]); selectedShape--; }
+        }
+        ImGui::End();
+
+        // RENDER ESCENA (OpenGL)
+        glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+        glUseProgram(shaderProgram);
+
+        // Dibujar shapes: cada forma sube su VBO temporal y se dibuja
+        GLint colorLoc = glGetUniformLocation(shaderProgram, "uColor");
         glBindVertexArray(VAO);
+        glBindBuffer(GL_ARRAY_BUFFER, VBO);
+        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+        glEnableVertexAttribArray(0);
+        for (const auto &s : shapes) drawShapeWithVBO(s, colorLoc);
 
-        glDrawArrays(
-            GL_POINTS,
-            0,
-            vertices.size() / 2
-        );
+        // Render ImGui encima de la escena
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
         glfwSwapBuffers(window);
-
         glfwPollEvents();
     }
 
+    // CLEANUP ImGui y GLFW
+    ImGui_ImplOpenGL3_Shutdown();
+    ImGui_ImplGlfw_Shutdown();
+    ImGui::DestroyContext();
     glfwTerminate();
-
     return 0;
 }
