@@ -11,14 +11,14 @@ static void printShaderLog(GLuint shader, const char* name);
 static void printProgramLog(GLuint program);
 std::string readShaderFile(const std::string& filePath);
 
-class ShaderClass
+class Shader
 {
 public:
 
-	GLuint ID;
-	ShaderClass(const std::string& vertexPath, const std::string& fragmentPath);
-	void Activate(GLuint ID);
-	void Delete(GLuint ID);
+    GLuint ID;
+    Shader(const std::string& vertexPath, const std::string& fragmentPath);
+    void Activate();
+    void Delete();
 
 };
 
