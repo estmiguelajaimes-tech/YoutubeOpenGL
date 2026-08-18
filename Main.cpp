@@ -58,17 +58,17 @@ int main()
     GLfloat vertices[] =
     {
         // POSICIÓN                         // COLOR
-        -0.5f, -0.5f * float(sqrt(3)) / 3, 0.0f,   0.8f, 0.3f, 0.02f,
+        -0.5f, -0.5f * float(sqrt(3)) / 3, 0.0f,   0.00f, 0.20f, 0.80f,
 
-         0.5f, -0.5f * float(sqrt(3)) / 3, 0.0f,   0.8f, 0.3f, 0.02f,
+         0.5f, -0.5f * float(sqrt(3)) / 3, 0.0f,   0.00f, 0.20f, 0.80f,
 
-         0.0f,  0.5f * float(sqrt(3)) * 2 / 3, 0.0f,   1.0f, 0.6f, 0.32f,
+         0.0f,  0.5f * float(sqrt(3)) * 2 / 3, 0.0f,   0.40f, 0.70f, 1.00f,
 
-        -0.5f / 2, 0.5f * float(sqrt(3)) / 6, 0.0f,   0.9f, 0.45f, 0.17f,
+        -0.5f / 2, 0.5f * float(sqrt(3)) / 6, 0.0f,   0.15f, 0.45f, 0.95f,
 
-         0.5f / 2, 0.5f * float(sqrt(3)) / 6, 0.0f,   0.9f, 0.45f, 0.17f,
+         0.5f / 2, 0.5f * float(sqrt(3)) / 6, 0.0f,   0.15f, 0.45f, 0.95f,
 
-         0.0f, -0.5f * float(sqrt(3)) / 3, 0.0f,   0.8f, 0.3f, 0.02f,
+         0.0f, -0.5f * float(sqrt(3)) / 3, 0.0f,   0.00f, 0.20f, 0.80f,
     };
 
 
@@ -370,6 +370,7 @@ int main()
 
     // LIBERAR MEMORIA
  
+
     // Elimina el VAO personalizado
     VAO1.Delete();
 
