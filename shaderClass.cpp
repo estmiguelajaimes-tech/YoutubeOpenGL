@@ -35,15 +35,15 @@ static void printProgramLog(GLuint program) {
 }
 
 
-void ShaderClass::Delete(GLuint ID) {
-	glDeleteProgram(ID);
+void Shader::Delete() {
+    glDeleteProgram(ID);
 }
 
-void ShaderClass::Activate(GLuint ID) {
-	glUseProgram(ID);
+void Shader::Activate() {
+    glUseProgram(ID);
 }
 
- ShaderClass::ShaderClass(const std::string& vertexPath, const std::string& fragmentPath) {
+ Shader::Shader(const std::string& vertexPath, const std::string& fragmentPath) {
 	std::string vertexCode = readShaderFile(vertexPath);
 	std::string fragmentCode = readShaderFile(fragmentPath);
 	
